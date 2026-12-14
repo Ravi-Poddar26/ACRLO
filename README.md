@@ -1,40 +1,48 @@
-# TRL assessment module
+# ACRLO — Generic AI-Powered TRL Assessment Engine
 
-An evidence-first Assessment Package for the APCTT Hackathon 2026. It reads the PDF reports of
-one case and returns, for every checklist criterion, `met` / `insufficient evidence`, the page
-evidence with a short verbatim quotation, and a TRL (or an abstention).
+An offline-first, evidence-driven Assessment Package built for the **APCTT Hackathon 2026** (Team ACRLO). It reads scientific and engineering PDF reports for a target technology and evaluates every checklist criterion (`met` / `not met` / `insufficient evidence`) with page-level verbatim citations and a defensible Technology Readiness Level (**TRL 1–9**), or safely abstains when evidence is insufficient.
 
-## How it works
-1. **Text extraction**: page-aware text with `pypdf` (optionally `pypdfium2`). Each page is
-   whitespace-cleaned; quotations are cut from that cleaned text, so every `supporting_span` is
-   a verbatim substring of the cited page.
-2. **Passages**: two-sentence windows, abbreviation-aware. Cover/title pages, contents and
-   reference pages, photo credits, figure/table captions, URLs and citation-heavy fragments are
-   not used as evidence, and neither is any sentence that merely states a TRL.
-3. **Retrieval**: TF-IDF (scikit-learn) and `all-MiniLM-L6-v2` embeddings, fused by reciprocal
-   rank fusion. Queries are built from each criterion's own description plus evidence-type hints
-   derived from its wording, so a changed checklist works without code changes.
-4. **Verification**: the NLI model `deberta-v3-base-zeroshot-v2.0-c` scores whether a passage
-   entails the criterion. A criterion is `met` at or above `nli_threshold`. A passage supports
-   at most one maturity-ladder criterion (the one it entails most strongly).
-5. **TRL**: the highest met ladder criterion (lower levels are implied). If no ladder
-   criterion is met the module abstains with `insufficient evidence`.
-6. **Safety**: any internal error returns a contract-valid abstained result; the module
-   checks `context.remaining_ms()` and skips work when time runs short.
+## Architecture & Pipeline
+
+1. **Page-Aware PDF Extraction**: Extracts text per page using `pypdf` (optionally `pypdfium2`), with OCR fallback via `pypdfium2` + `pytesseract` for image-only PDFs. Filters out front matter, table of contents, reference lists, captions, and bare TRL assertions. Every `supporting_span` is a verbatim substring of the cited page.
+2. **Abbreviation-Aware Chunking**: Builds overlapping two-sentence windows while preserving original document IDs and 1-based page numbers.
+3. **Hybrid Retrieval**: Combines sparse **TF-IDF** (1–2 n-grams) and dense **`all-MiniLM-L6-v2`** embeddings, fused via **Reciprocal Rank Fusion (RRF)** with criterion-aware query expansion.
+4. **Target-Aware NLI Verification**: Uses **`deberta-v3-base-zeroshot-v2.0-c`** to score both **entailment** and **contradiction** against cleaned, target- and environment-aware hypotheses. Supports `not met` detection when contradiction is high.
+5. **Sequential TRL Ladder Decision**: Enforces ladder continuity across levels 1–9 (preventing unsupported intermediate jumps and blocker violations), with calibrated thresholds (`nli_threshold = 0.70`, `high_level_bonus = 0.04` for TRL 7–9).
+6. **Contract & Time-Budget Safety**: Checks `context.remaining_ms()` to avoid timeouts and guarantees a schema-valid JSON response.
 
 ## Models
-Catalogue models only, loaded offline from `APCTT_MODEL_STORE`: `all-MiniLM-L6-v2` and
-`deberta-v3-base-zeroshot-v2.0-c`. No weights are shipped; the module runs on the CPU.
+
+Catalogue models loaded offline from `APCTT_MODEL_STORE` (`HF_HUB_OFFLINE=1`):
+- `sentence-transformers/all-MiniLM-L6-v2`
+- `MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c`
+
+Configured for **CUDA (`cuda:0`)** with automatic CPU fallback.
 
 ## Settings (`submission.json` -> `settings`)
-`nli_threshold` (default 0.55), `high_level_bonus` (extra threshold for levels 7-9, default 0),
-`candidates_per_criterion`, `max_windows`, `extractor` (`pypdf` or `pypdfium2`),
-`hypothesis_mode` (`plain` or `target`).
 
-## Known limitations
-No OCR for scanned pages; no separate `not met` detection (unproven criteria are reported as
-`insufficient evidence`); thresholds were tuned on a small number of public sample cases.
+| Setting | Default | Description |
+|---|---|---|
+| `nli_threshold` | `0.70` | Minimum entailment score to mark a criterion `met` |
+| `high_level_bonus` | `0.04` | Additional threshold bump for TRL 7–9 |
+| `candidates_per_criterion` | `12` | Top RRF-ranked passages evaluated per criterion |
+| `hypothesis_mode` | `target` | Target-aware hypothesis formatting |
+| `extractor` | `pypdf` | PDF text extractor (`pypdf` or `pypdfium2`) |
+| `ocr_enabled` / `ocr_dpi` | `true` / `200` | Optional OCR fallback for scanned PDFs |
+
+## Project Structure
+
+```text
+ACRLO/
+├── participant_module/
+│   ├── adapter.py               # Core TRL assessment pipeline (v0.2.0)
+│   ├── LICENSE                  # MIT License
+│   └── THIRD_PARTY_NOTICES.md
+├── submission.json              # Model, compute, and threshold config
+├── declaration.json             # APCTT package declaration
+└── README.md
+```
 
 ## Licence
-MIT. Third-party components are listed in `participant_module/THIRD_PARTY_NOTICES.md`.# ACRLO
-# ACRLO
+
+MIT. Third-party components are listed in [participant_module/THIRD_PARTY_NOTICES.md](participant_module/THIRD_PARTY_NOTICES.md).

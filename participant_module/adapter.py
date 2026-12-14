@@ -45,16 +45,18 @@ EXPANSIONS: list[tuple[str, str]] = [
      "proposed concept approach design method intended application"),
     (r"proof|analytical|experimental|critical function",
      "experiment results demonstrated analysis simulation showed critical function"),
-    (r"laborator|breadboard", "laboratory test experiment measured bench tested"),
+    (r"laborator|breadboard",
+     "laboratory test experiment bench software code package implementation dataset benchmark tested"),
     (r"relevant environment|simulated|relevant",
-     "tested simulated environment field conditions representative"),
-    (r"prototype", "prototype demonstrated tested built"),
+     "tested simulated environment field conditions representative validation"),
+    (r"prototype in relevant",
+     "engineering prototype system demonstration field tested operational trial representative model"),
     (r"operational|in operation|deployed",
-     "deployed operational site in service used successfully field operation"),
+     "deployed operational site in service streamgage real-time forecast used successfully field operation"),
     (r"qualif|requirement|acceptance",
      "qualified qualification acceptance test requirements specification verified"),
     (r"quantif|measured|performance|compared",
-     "measured performance compared requirement threshold criterion target value results"),
+     "measured performance compared requirement threshold criterion target value results error statistics"),
     (r"test condition|configuration|test article|defined",
      "test setup conditions configuration test article described"),
     (r"actual technology|assessed|target",
@@ -62,11 +64,47 @@ EXPANSIONS: list[tuple[str, str]] = [
 ]
 
 
+def clean_description(desc: str) -> str:
+    """Extract the core factual statement from the checklist description, removing boilerplate."""
+    m = re.search(r"the report states that\s+(.*)", desc, re.IGNORECASE)
+    if m:
+        return m.group(1).rstrip(".")
+    return re.sub(r"^[^:]+:\s*", "", desc).rstrip(".")
+
+
 # --------------------------------------------------------------------------- text extraction
 
 
-def extract_pages(pdf_path: Path, extractor: str = "pypdf") -> list[dict[str, Any]]:
-    """Return [{'page': n, 'text': raw_text}] with 1-based page numbers."""
+def _ocr_pages(pdf_path: Path, dpi: int = 200) -> list[str] | None:
+    """OCR every page, returning None when the optional OCR stack is unavailable."""
+    try:
+        import pypdfium2 as pdfium
+        import pytesseract
+    except ImportError:
+        log.warning("OCR requested for %s, but pypdfium2/pytesseract is unavailable", pdf_path)
+        return None
+
+    pdf = pdfium.PdfDocument(str(pdf_path))
+    try:
+        scale = max(float(dpi), 72.0) / 72.0
+        return [
+            pytesseract.image_to_string(pdf[i].render(scale=scale).to_pil()) or ""
+            for i in range(len(pdf))
+        ]
+    except Exception:  # noqa: BLE001 - OCR is a best-effort fallback
+        log.exception("OCR failed on %s", pdf_path)
+        return None
+    finally:
+        pdf.close()
+
+
+def extract_pages(
+    pdf_path: Path, extractor: str = "pypdf", ocr_enabled: bool = True, ocr_dpi: int = 200
+) -> list[dict[str, Any]]:
+    """Return [{'page': n, 'text': raw_text}] with 1-based page numbers.
+
+    OCR is attempted only when the normal extractor returns no text at all.
+    """
     texts: list[str] | None = None
 
     if extractor == "pypdfium2":
@@ -92,6 +130,11 @@ def extract_pages(pdf_path: Path, extractor: str = "pypdf") -> list[dict[str, An
                 texts.append(page.extract_text() or "")
             except Exception:  # noqa: BLE001 - one bad page must not fail the case
                 texts.append("")
+
+    if ocr_enabled and not any(text.strip() for text in texts):
+        ocr_texts = _ocr_pages(pdf_path, ocr_dpi)
+        if ocr_texts is not None:
+            texts = ocr_texts
 
     return [{"page": i, "text": t} for i, t in enumerate(texts, start=1)]
 
@@ -262,6 +305,21 @@ def decide_trl(levels: dict[str, int], status: dict[str, str]) -> int | None:
         if blocker <= max_met:
             max_met = min(max_met, blocker - 1)
 
+    # Ladder continuity: a claimed TRL cannot jump across unverified precursor stages.
+    # Level 6 requires at least level 4 or 5 (validation foundation).
+    # Level 7-9 requires at least level 5 or 6 (demonstration in relevant environment).
+    while max_met > 1:
+        if max_met in met_levels:
+            if max_met >= 6:
+                if (max_met - 1) in met_levels or (max_met - 2) in met_levels:
+                    break
+                lower_mets = [lvl for lvl in met_levels if lvl < max_met]
+                max_met = max(lower_mets) if lower_mets else 0
+            else:
+                break
+        else:
+            max_met -= 1
+
     return max_met if max_met >= 1 else None
 
 
@@ -410,11 +468,13 @@ class AssessmentModule:
         from sklearn.feature_extraction.text import TfidfVectorizer
 
         cfg = self.settings
-        threshold = float(cfg.get("nli_threshold", 0.55))
-        n_candidates = int(cfg.get("candidates_per_criterion", 8))
-        high_bonus = float(cfg.get("high_level_bonus", 0.0))
+        threshold = float(cfg.get("nli_threshold", 0.70))
+        n_candidates = int(cfg.get("candidates_per_criterion", 12))
+        high_bonus = float(cfg.get("high_level_bonus", 0.04))
         max_windows = int(cfg.get("max_windows", 8000))
         extractor = str(cfg.get("extractor", "pypdf"))
+        ocr_enabled = bool(cfg.get("ocr_enabled", True))
+        ocr_dpi = int(cfg.get("ocr_dpi", 200))
         hypothesis_mode = str(cfg.get("hypothesis_mode", "plain"))
         target_text = " ".join(str(case["assessment_target"].get("description", "")).split())[:160]
 
@@ -430,7 +490,7 @@ class AssessmentModule:
         # 1. pages -> windows
         per_doc_pages: list[tuple[str, list[dict[str, Any]]]] = []
         for document in case["documents"]:
-            pages = extract_pages(Path(document["path"]), extractor)
+            pages = extract_pages(Path(document["path"]), extractor, ocr_enabled, ocr_dpi)
             for page in pages:
                 page["clean"] = clean_text(page["text"])
                 page["page_type"] = classify_page(page["text"], page["clean"])
@@ -466,7 +526,12 @@ class AssessmentModule:
             for doc_id, pages in per_doc_pages
             for page in pages
         }
-        
+
+        intended_env = str(case.get("intended_environment", "")).strip()[:80]
+        context_prefix = target_text
+        if intended_env:
+            context_prefix += f" in {intended_env}"
+
         # 3. retrieve + verify per criterion
         scored: dict[str, list[tuple[float, int]]] = {}
         contra_scored: dict[str, list[tuple[float, int]]] = {}
@@ -506,16 +571,11 @@ class AssessmentModule:
                 page_type_lookup.get(
                     (windows[idx]["document_id"], windows[idx]["page"]), "content"
                 ), 0
-            ))    
+            ))
 
-            intended_env = str(case.get("intended_environment", "")).lower().strip()[:80]
-            intended_app = str(case.get("intended_application", "")).lower().strip()[:80]
-            context_prefix = target_text
-            if intended_env:
-                context_prefix += f" in {intended_env}"
-                
-            hypothesis = f"For {context_prefix}: {description}"
-            
+            clean_desc = clean_description(description)
+            hypothesis = f"For {context_prefix}: {clean_desc}"
+
             nli_results = self._nli_scores([(windows[i]["text"], hypothesis) for i in picked])
             scored[cid] = [(e, idx) for (e, _c), idx in zip(nli_results, picked, strict=True)]
             contra_scored[cid] = [(c, idx) for (_e, c), idx in zip(nli_results, picked, strict=True)]

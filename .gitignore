@@ -1,0 +1,22 @@
+# Python / Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Heavy local assets, models, and downloaded test PDFs (do not push)
+models/
+smoke_cases/
+assets/
+*.pdf
+*.zip
+*.tar.gz
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

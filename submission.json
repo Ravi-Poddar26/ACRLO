@@ -2,20 +2,19 @@
   "submission_version": "apctt-submission-v3",
   "team": "ACRLO",
   "package_id": "my-team-module",
-  "package_version": "0.1.0",
+  "package_version": "0.2.0",
   "base_id": "apctt-base-9e7fe1324bb6",
-  "declared_package_sha256": "5762126636613210813a4d9193608571601594277efd4e8712bd9781cbc432fa",
+  "declared_package_sha256": "d51c946332668847e56c53614e6d3a60574b64e8344a69db2c3f92c1f3bb48de",
   "license": "MIT",
   "compute": {
-    "device": "Cuda:0"
+    "device": "cuda:0"
   },
   "settings": {
-    "nli_threshold": 0.72,
-    "high_level_bonus": 0.08,
+    "nli_threshold": 0.7,
+    "high_level_bonus": 0.04,
     "candidates_per_criterion": 12,
     "hypothesis_mode": "target",
     "extractor": "pypdf"
-
   },
   "models": [
     {
